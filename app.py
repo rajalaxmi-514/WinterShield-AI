@@ -1,9 +1,36 @@
+import json
+import os
+import boto3
 from dotenv import load_dotenv
 import streamlit as st
 from db_service import get_all_wellness_logs, save_wellness_log
 from weather_service import get_weather
 
 load_dotenv()
+
+
+def trigger_lambda_alert(payload: dict) -> tuple[bool, str, str]:
+    fn_name = os.getenv("LAMBDA_ALERT_FUNCTION", "WinterShieldAlertHandler").strip()
+    region = os.getenv("AWS_REGION", "ap-south-1").strip()
+
+    client = boto3.client("lambda", region_name=region)
+    response = client.invoke(
+        FunctionName=fn_name,
+        InvocationType="RequestResponse",
+        Payload=json.dumps(payload).encode("utf-8"),
+    )
+
+    raw_body = response["Payload"].read().decode("utf-8")
+    outer = json.loads(raw_body) if raw_body else {}
+
+    if "FunctionError" in response:
+        return False, outer.get("errorMessage", "Lambda execution failed"), ""
+
+    inner = json.loads(outer["body"]) if isinstance(outer.get("body"), str) else outer
+    if inner.get("ok"):
+        return True, f"Lambda + SNS sent ({inner.get('message_id', 'ok')})", inner.get("alert_text", "")
+    return False, inner.get("error", "Alert failed"), ""
+
 
 st.set_page_config(
     page_title="WinterShield — AI Cold-Wave & Elderly Wellness Guardian",
@@ -12,7 +39,6 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Custom CSS for dark sidebar + clean dashboard cards
 st.markdown(
     """
     <style>
@@ -92,7 +118,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# ── SIDEBAR ──────────────────────────────────────────────
 with st.sidebar:
     st.markdown("## 🛡️ WINTERSHIELD")
     st.caption("AI COLD-WAVE & ELDERLY WELLNESS")
@@ -129,7 +154,6 @@ with st.sidebar:
     simulate_cold = st.toggle("Simulate Extreme Cold Wave (7°C)", value=True)
     st.caption("🟢 AWS Connected (ap-south-1)")
 
-# ── DATA FETCH / SIMULATION ──────────────────────────────
 if simulate_cold:
     weather = {
         "city": city,
@@ -161,7 +185,6 @@ else:
 is_critical = weather["is_cold_wave"] or aqi >= 200
 conditions_str = ", ".join(health_conditions) if health_conditions else "General Care"
 
-# ── 6 PAN-INDIA LANGUAGE ADVISORIES ──────────────────────
 CRITICAL_ADVISORIES = {
     "Telugu (తెలుగు)": (
         f"⚠️ <b>{elder_name} గారు</b>, {weather['city']}లో ఉష్ణోగ్రత <b>{weather['temp_c']}°C</b> కు పడిపోయింది. "
@@ -222,7 +245,6 @@ SAFE_ADVISORIES = {
     ),
 }
 
-# ── MAIN HEADER ──────────────────────────────────────────
 head_col1, head_col2 = st.columns([4, 1])
 with head_col1:
     st.markdown("## 🛡️ WinterShield")
@@ -235,7 +257,6 @@ with head_col2:
 
 st.divider()
 
-# ── 3 KPI CARDS ──────────────────────────────────────────
 c1, c2, c3 = st.columns(3)
 
 with c1:
@@ -292,7 +313,6 @@ with c3:
         unsafe_allow_html=True,
     )
 
-# ── AI PERSONALIZED ADVISORY ─────────────────────────────
 if is_critical:
     selected_msg = CRITICAL_ADVISORIES.get(language, CRITICAL_ADVISORIES["English"])
     st.markdown(
@@ -318,7 +338,49 @@ if is_critical:
         """,
         unsafe_allow_html=True,
     )
+
+    advisory_plain = (
+        selected_msg.replace("<b>", "")
+        .replace("</b>", "")
+        .replace("⚠️", "")
+        .replace("<br>", " ")
+    )
+    payload = {
+        "elder_name": elder_name,
+        "age": age,
+        "city": city,
+        "temp_c": weather["temp_c"],
+        "aqi": aqi,
+        "aqi_label": aqi_label,
+        "conditions": conditions_str,
+        "advisory": advisory_plain,
+        "language": language,
+    }
+    alert_key = f"{elder_name}|{city}|{weather['temp_c']}|{aqi}|{caregiver_email}|{language}"
+
+    if st.session_state.get("last_alert_key") != alert_key:
+        try:
+            sent, status_info, alert_text = trigger_lambda_alert(payload)
+            err_text = "" if sent else status_info
+        except Exception as exc:
+            sent = False
+            err_text = str(exc)
+            alert_text = ""
+
+        st.session_state["last_alert_key"] = alert_key
+        st.session_state["last_alert_sent"] = sent
+        st.session_state["last_alert_error"] = err_text
+        st.session_state["last_alert_body"] = alert_text
+
+    if st.session_state.get("last_alert_body"):
+        if st.session_state.get("last_alert_sent"):
+            st.success("✅ Lambda → SNS alert dispatched!")
+        else:
+            st.error(
+                f"❌ Lambda alert failed: {st.session_state.get('last_alert_error', 'Check IAM/SNS permissions')}"
+            )
 else:
+    st.session_state.pop("last_alert_key", None)
     selected_safe = SAFE_ADVISORIES.get(language, SAFE_ADVISORIES["English"])
     st.markdown(
         f"""
@@ -337,7 +399,6 @@ else:
         unsafe_allow_html=True,
     )
 
-# ── SAVE ACTION TO DYNAMODB ──────────────────────────────
 if save_clicked:
     try:
         saved = save_wellness_log(
@@ -351,7 +412,6 @@ if save_clicked:
     except Exception as exc:
         st.error(f"DynamoDB Error: {exc}")
 
-# ── SAVED PROFILES EXPANDER ──────────────────────────────
 st.write("")
 with st.expander("🗂️ View Saved Profiles (Amazon DynamoDB)"):
     try:
