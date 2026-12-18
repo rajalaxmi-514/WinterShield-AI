@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import boto3
@@ -5,6 +6,7 @@ from dotenv import load_dotenv
 import streamlit as st
 from db_service import get_all_wellness_logs, save_wellness_log
 from weather_service import get_weather
+from ai_voice_service import generate_bedrock_advisory, generate_voice_alert
 
 load_dotenv()
 
@@ -32,6 +34,20 @@ def trigger_lambda_alert(payload: dict) -> tuple[bool, str, str]:
     return False, inner.get("error", "Alert failed"), ""
 
 
+def play_autoplay_audio(audio_bytes: bytes, play_id: str) -> None:
+    b64 = base64.b64encode(audio_bytes).decode("utf-8")
+    html = f"""
+    <audio id="{play_id}" autoplay controls style="width: 100%;">
+        <source src="data:audio/mp3;base64,{b64}" type="audio/mp3">
+    </audio>
+    <script>
+        const el = document.getElementById("{play_id}");
+        if (el) {{ el.play().catch(() => {{}}); }}
+    </script>
+    """
+    st.components.v1.html(html, height=70)
+
+
 st.set_page_config(
     page_title="WinterShield — AI Cold-Wave & Elderly Wellness Guardian",
     page_icon="🛡️",
@@ -39,91 +55,21 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-st.markdown(
-    """
-    <style>
-    [data-testid="stSidebar"] {
-        background-color: #0b1628;
-        color: #f8fafc;
-    }
-    [data-testid="stSidebar"] label, [data-testid="stSidebar"] .stMarkdown {
-        color: #e2e8f0 !important;
-    }
-    .kpi-card {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 12px;
-        padding: 18px 20px;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.04);
-    }
-    .kpi-label {
-        font-size: 0.78rem;
-        font-weight: 600;
-        color: #64748b;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        margin-bottom: 6px;
-    }
-    .kpi-value {
-        font-size: 2rem;
-        font-weight: 700;
-        color: #0f172a;
-        margin-bottom: 6px;
-    }
-    .badge-red {
-        display: inline-block;
-        background: #fee2e2;
-        color: #b91c1c;
-        font-size: 0.75rem;
-        font-weight: 700;
-        padding: 4px 10px;
-        border-radius: 6px;
-    }
-    .badge-amber {
-        display: inline-block;
-        background: #fef3c7;
-        color: #b45309;
-        font-size: 0.75rem;
-        font-weight: 700;
-        padding: 4px 10px;
-        border-radius: 6px;
-    }
-    .badge-green {
-        display: inline-block;
-        background: #dcfce7;
-        color: #15803d;
-        font-size: 0.75rem;
-        font-weight: 700;
-        padding: 4px 10px;
-        border-radius: 6px;
-    }
-    .advisory-box {
-        background: #fef2f2;
-        border: 1px solid #fecaca;
-        border-left: 4px solid #dc2626;
-        border-radius: 12px;
-        padding: 20px 24px;
-        margin-top: 16px;
-    }
-    .advisory-box-safe {
-        background: #f0fdf4;
-        border: 1px solid #bbf7d0;
-        border-left: 4px solid #16a34a;
-        border-radius: 12px;
-        padding: 20px 24px;
-        margin-top: 16px;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+if "ai_advisory_text" not in st.session_state:
+    st.session_state["ai_advisory_text"] = None
+if "ai_audio_bytes" not in st.session_state:
+    st.session_state["ai_audio_bytes"] = None
+if "ai_voice_engine" not in st.session_state:
+    st.session_state["ai_voice_engine"] = None
+if "ai_context_key" not in st.session_state:
+    st.session_state["ai_context_key"] = None
 
 with st.sidebar:
-    st.markdown("## 🛡️ WINTERSHIELD")
+    st.title("🛡️ WINTERSHIELD")
     st.caption("AI COLD-WAVE & ELDERLY WELLNESS")
     st.divider()
 
-    st.markdown("### Add Family Member")
+    st.subheader("Add Family Member")
     elder_name = st.text_input("Elder Name", value="Ramanamma")
     age = st.number_input("Age", min_value=50, max_value=110, value=68)
     city = st.text_input("City", value="Hyderabad")
@@ -150,7 +96,7 @@ with st.sidebar:
     )
 
     st.divider()
-    st.markdown("### Demo & Simulation")
+    st.subheader("Demo & Simulation")
     simulate_cold = st.toggle("Simulate Extreme Cold Wave (7°C)", value=True)
     st.caption("🟢 AWS Connected (ap-south-1)")
 
@@ -184,35 +130,43 @@ else:
 
 is_critical = weather["is_cold_wave"] or aqi >= 200
 conditions_str = ", ".join(health_conditions) if health_conditions else "General Care"
+lang_clean = language.split(" (")[0].strip()
+
+current_context_key = f"{elder_name}|{city}|{weather['temp_c']}|{aqi}|{language}|{conditions_str}"
+if st.session_state.get("ai_context_key") != current_context_key:
+    st.session_state["ai_advisory_text"] = None
+    st.session_state["ai_audio_bytes"] = None
+    st.session_state["ai_voice_engine"] = None
+    st.session_state["ai_context_key"] = current_context_key
 
 CRITICAL_ADVISORIES = {
     "Telugu (తెలుగు)": (
-        f"⚠️ <b>{elder_name} గారు</b>, {weather['city']}లో ఉష్ణోగ్రత <b>{weather['temp_c']}°C</b> కు పడిపోయింది. "
+        f"⚠️ {elder_name} గారు, {weather['city']}లో ఉష్ణోగ్రత {weather['temp_c']}°C కు పడిపోయింది. "
         f"{conditions_str} ఉన్నందున దయచేసి ఉదయం 9:00 గంటల వరకు బయటకు వెళ్లకండి. "
         "వెచ్చని దుస్తులు ధరించి, గోరువెచ్చని నీరు తాగండి, అవసరమైన మందులు సిద్ధంగా ఉంచుకోండి."
     ),
     "Hindi (हिंदी)": (
-        f"⚠️ <b>{elder_name} जी</b>, {weather['city']} में तापमान <b>{weather['temp_c']}°C</b> तक गिर गया है। "
+        f"⚠️ {elder_name} जी, {weather['city']} में तापमान {weather['temp_c']}°C तक गिर गया है। "
         f"{conditions_str} के कारण कृपया सुबह 9:00 बजे से पहले बाहर न निकलें। "
         "गर्म कपड़े पहनें, गुनगुना पानी पिएं और अपनी दवाइयां पास रखें।"
     ),
     "Tamil (தமிழ்)": (
-        f"⚠️ <b>{elder_name} அவர்களே</b>, {weather['city']} நகரில் வெப்பநிலை <b>{weather['temp_c']}°C</b> ஆக குறைந்துள்ளது. "
+        f"⚠️ {elder_name} அவர்களே, {weather['city']} நகரில் வெப்பநிலை {weather['temp_c']}°C ஆக குறைந்துள்ளது. "
         f"{conditions_str} இருப்பதால் காலை 9:00 மணிக்கு முன்பு வெளியே செல்ல வேண்டாம். "
         "கதகதப்பான உடைகளை அணிந்து, வெதுவெதுப்பான நீர் அருந்தி, மருந்துகளை அருகில் வைத்திருங்கள்."
     ),
     "Kannada (ಕನ್ನಡ)": (
-        f"⚠️ <b>{elder_name} ಅವರೇ</b>, {weather['city']} ನಲ್ಲಿ ತಾಪಮಾನ <b>{weather['temp_c']}°C</b> ಕ್ಕೆ ಇಳಿದಿದೆ. "
+        f"⚠️ {elder_name} ಅವರೇ, {weather['city']} ನಲ್ಲಿ ತಾಪಮಾನ {weather['temp_c']}°C ಕ್ಕೆ ಇಳಿದಿದೆ. "
         f"{conditions_str} ಇರುವುದರಿಂದ ದಯವಿಟ್ಟು ಬೆಳಗ್ಗೆ 9:00 ಗಂಟೆಯ ಮೊದಲು ಹೊರಗೆ ಹೋಗಬೇಡಿ. "
         "ಬೆಚ್ಚನೆಯ ಬಟ್ಟೆಗಳನ್ನು ಧರಿಸಿ, ಬೆಚ್ಚಗಿನ ನೀರು ಕುಡಿಯಿರಿ ಮತ್ತು ಔಷಧಿಗಳನ್ನು ಹತ್ತಿರ ಇಟ್ಟುಕೊಳ್ಳಿ."
     ),
     "Bengali (বাংলা)": (
-        f"⚠️ <b>{elder_name}</b>, {weather['city']}-এ তাপমাত্রা <b>{weather['temp_c']}°C</b>-এ নেমে এসেছে। "
+        f"⚠️ {elder_name}, {weather['city']}-এ তাপমাত্রা {weather['temp_c']}°C-এ নেমে এসেছে। "
         f"{conditions_str} থাকার কারণে সকাল ৯:০০টার আগে বাইরে বেরোবেন না। "
         "গরম পোশাক পরুন, হালকা গরম জল পান করুন এবং ওষুধ হাতের কাছে রাখুন।"
     ),
     "English": (
-        f"⚠️ <b>{elder_name}</b>, the temperature in {weather['city']} has dropped to <b>{weather['temp_c']}°C</b>. "
+        f"⚠️ {elder_name}, the temperature in {weather['city']} has dropped to {weather['temp_c']}°C. "
         f"Due to {conditions_str}, please avoid going outdoors before 9:00 AM. "
         "Wear layered woollens, drink warm water, and keep medication handy."
     ),
@@ -247,104 +201,114 @@ SAFE_ADVISORIES = {
 
 head_col1, head_col2 = st.columns([4, 1])
 with head_col1:
-    st.markdown("## 🛡️ WinterShield")
+    st.title("🛡️ WinterShield")
     st.caption("AI Cold-Wave & Elderly Wellness Guardian — AWS Predictive Care")
 with head_col2:
-    st.markdown(
-        '<div style="text-align:right; padding-top:12px;"><span class="badge-green">● Live Monitoring Active</span></div>',
-        unsafe_allow_html=True,
-    )
+    st.success("● Live Monitoring Active")
 
 st.divider()
 
 c1, c2, c3 = st.columns(3)
 
 with c1:
-    temp_badge = (
-        f'<span class="badge-red">COLD WAVE WARNING ({weather["temp_c"]}°C)</span>'
-        if weather["is_cold_wave"]
-        else '<span class="badge-green">COMFORTABLE TEMP</span>'
-    )
-    st.markdown(
-        f"""
-        <div class="kpi-card">
-            <div class="kpi-label">🌡️ Temperature</div>
-            <div class="kpi-value">{weather["temp_c"]}°C</div>
-            <div style="font-size:0.85rem; color:#64748b; margin-bottom:8px;">Feels like {weather["feels_like_c"]}°C</div>
-            {temp_badge}
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    with st.container(border=True):
+        st.metric(
+            label="🌡️ Temperature",
+            value=f"{weather['temp_c']}°C",
+            delta=f"Feels like {weather['feels_like_c']}°C",
+        )
+        if weather["is_cold_wave"]:
+            st.error(f"COLD WAVE WARNING ({weather['temp_c']}°C)")
+        else:
+            st.success("COMFORTABLE TEMP")
 
 with c2:
-    aqi_badge_class = "badge-amber" if aqi >= 150 else "badge-green"
-    st.markdown(
-        f"""
-        <div class="kpi-card">
-            <div class="kpi-label">🌬️ Air Quality Index</div>
-            <div class="kpi-value">{aqi} AQI</div>
-            <div style="font-size:0.85rem; color:#64748b; margin-bottom:8px;">Humidity: {weather["humidity"]}%</div>
-            <span class="{aqi_badge_class}">{aqi_label}</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    with st.container(border=True):
+        st.metric(
+            label="🌬️ Air Quality Index",
+            value=f"{aqi} AQI",
+            delta=f"Humidity: {weather['humidity']}%",
+        )
+        if aqi >= 150:
+            st.warning(aqi_label)
+        else:
+            st.success(aqi_label)
 
 with c3:
-    risk_badge = (
-        '<span class="badge-red">CRITICAL / HIGH RISK</span>'
-        if is_critical
-        else '<span class="badge-green">LOW / NORMAL RISK</span>'
-    )
-    risk_note = (
-        "Immediate Protective Action Required"
-        if is_critical
-        else "Routine monitoring is sufficient"
-    )
-    st.markdown(
-        f"""
-        <div class="kpi-card">
-            <div class="kpi-label">⚠️ AI Health Risk Level</div>
-            <div class="kpi-value" style="font-size:1.35rem; margin:10px 0;">{risk_badge}</div>
-            <div style="font-size:0.85rem; color:#64748b;">{risk_note}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    with st.container(border=True):
+        st.metric(
+            label="⚠️ AI Health Risk Level",
+            value="CRITICAL / HIGH" if is_critical else "LOW / NORMAL",
+        )
+        if is_critical:
+            st.error("Immediate Protective Action Required")
+        else:
+            st.success("Routine monitoring is sufficient")
+
+st.write("")
 
 if is_critical:
     selected_msg = CRITICAL_ADVISORIES.get(language, CRITICAL_ADVISORIES["English"])
-    st.markdown(
-        f"""
-        <div class="advisory-box">
-            <div style="font-weight:700; color:#b91c1c; font-size:1.05rem; margin-bottom:6px;">
-                🚨 AI Personalized Health & Safety Advisory ({language})
-            </div>
-            <div style="font-weight:600; color:#1e293b; margin-bottom:10px;">
-                {elder_name} ({age} yrs · {conditions_str} · {weather["city"]})
-            </div>
-            <div style="color:#0f172a; line-height:1.6; margin-bottom:10px;">
-                {selected_msg}
-            </div>
-            <div style="color:#334155; font-size:0.92rem; line-height:1.5;">
-                <b>Critical Alert:</b> Extreme cold wave in {weather["city"]} ({weather["temp_c"]}°C, AQI {aqi}).
-                Severe risk for elderly with {conditions_str}. Avoid early morning outdoor exposure, wear layered woollens, drink warm water, and keep medication handy.
-            </div>
-            <div style="margin-top:12px; font-size:0.82rem; color:#475569;">
-                ✅ Ready to dispatch alert to <b>{caregiver_email}</b> via Amazon SNS · Voice alert planned via Amazon Polly ({language})
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    with st.container(border=True):
+        st.error(f"🚨 **AI Personalized Health & Safety Advisory ({language})**")
+        st.write(f"**{elder_name}** ({age} yrs · {conditions_str} · {weather['city']})")
+        st.write(selected_msg)
+        st.write(
+            f"**Critical Alert:** Extreme cold wave in {weather['city']} ({weather['temp_c']}°C, AQI {aqi}). "
+            f"Severe risk for elderly with {conditions_str}. Avoid early morning outdoor exposure, "
+            "wear layered woollens, drink warm water, and keep medication handy."
+        )
+        st.caption(
+            f"✅ Ready to dispatch alert to {caregiver_email} via Amazon SNS · "
+            f"Voice alert powered by Amazon Polly / gTTS ({language})"
+        )
 
-    advisory_plain = (
-        selected_msg.replace("<b>", "")
-        .replace("</b>", "")
-        .replace("⚠️", "")
-        .replace("<br>", " ")
-    )
+    auto_alert_key = f"{current_context_key}|critical=True"
+    if st.session_state.get("last_auto_voice_key") != auto_alert_key:
+        with st.spinner("Critical risk detected — generating AI advisory & voice alert..."):
+            ai_text = generate_bedrock_advisory(
+                temp_c=weather["temp_c"],
+                aqi=aqi,
+                conditions=conditions_str,
+                language=lang_clean,
+                city=weather["city"],
+            )
+            audio_bytes, engine_used = generate_voice_alert(
+                text=ai_text,
+                language=lang_clean,
+            )
+            st.session_state["ai_advisory_text"] = ai_text
+            st.session_state["ai_audio_bytes"] = audio_bytes
+            st.session_state["ai_voice_engine"] = engine_used
+            st.session_state["last_auto_voice_key"] = auto_alert_key
+
+    if st.button("🔊 Refresh AI Advisory & Voice Alert", use_container_width=True):
+        with st.spinner("Refreshing personalized advisory with Amazon Bedrock..."):
+            ai_text = generate_bedrock_advisory(
+                temp_c=weather["temp_c"],
+                aqi=aqi,
+                conditions=conditions_str,
+                language=lang_clean,
+                city=weather["city"],
+            )
+            audio_bytes, engine_used = generate_voice_alert(
+                text=ai_text,
+                language=lang_clean,
+            )
+            st.session_state["ai_advisory_text"] = ai_text
+            st.session_state["ai_audio_bytes"] = audio_bytes
+            st.session_state["ai_voice_engine"] = engine_used
+            st.session_state["last_auto_voice_key"] = auto_alert_key
+
+    if st.session_state.get("ai_advisory_text"):
+        st.info(f"**Amazon Bedrock Advisory ({lang_clean}):** {st.session_state['ai_advisory_text']}")
+
+    if st.session_state.get("ai_audio_bytes"):
+        st.caption(f"Voice Engine Used: **{st.session_state['ai_voice_engine']}**")
+        play_id = f"ws_audio_{abs(hash(auto_alert_key))}"
+        play_autoplay_audio(st.session_state["ai_audio_bytes"], play_id)
+
+    advisory_plain = selected_msg.replace("⚠️", "").strip()
     payload = {
         "elder_name": elder_name,
         "age": age,
@@ -353,7 +317,7 @@ if is_critical:
         "aqi": aqi,
         "aqi_label": aqi_label,
         "conditions": conditions_str,
-        "advisory": advisory_plain,
+        "advisory": st.session_state.get("ai_advisory_text") or advisory_plain,
         "language": language,
     }
     alert_key = f"{elder_name}|{city}|{weather['temp_c']}|{aqi}|{caregiver_email}|{language}"
@@ -372,32 +336,24 @@ if is_critical:
         st.session_state["last_alert_error"] = err_text
         st.session_state["last_alert_body"] = alert_text
 
-    if st.session_state.get("last_alert_body"):
-        if st.session_state.get("last_alert_sent"):
-            st.success("✅ Lambda → SNS alert dispatched!")
-        else:
-            st.error(
-                f"❌ Lambda alert failed: {st.session_state.get('last_alert_error', 'Check IAM/SNS permissions')}"
-            )
+    if st.session_state.get("last_alert_sent"):
+        st.success("✅ Lambda → SNS alert dispatched!")
+    elif st.session_state.get("last_alert_error"):
+        st.error(
+            f"❌ Lambda alert failed: {st.session_state.get('last_alert_error', 'Check IAM/SNS permissions')}"
+        )
 else:
     st.session_state.pop("last_alert_key", None)
+    st.session_state.pop("last_auto_voice_key", None)
+    st.session_state["ai_advisory_text"] = None
+    st.session_state["ai_audio_bytes"] = None
+    st.session_state["ai_voice_engine"] = None
+
     selected_safe = SAFE_ADVISORIES.get(language, SAFE_ADVISORIES["English"])
-    st.markdown(
-        f"""
-        <div class="advisory-box-safe">
-            <div style="font-weight:700; color:#15803d; font-size:1.05rem; margin-bottom:6px;">
-                ✅ AI Personalized Health & Safety Advisory ({language})
-            </div>
-            <div style="font-weight:600; color:#1e293b; margin-bottom:6px;">
-                {elder_name} ({age} yrs · {conditions_str} · {weather["city"]})
-            </div>
-            <div style="color:#0f172a; font-size:0.95rem; line-height:1.55;">
-                {selected_safe}
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    with st.container(border=True):
+        st.success(f"✅ **AI Personalized Health & Safety Advisory ({language})**")
+        st.write(f"**{elder_name}** ({age} yrs · {conditions_str} · {weather['city']})")
+        st.write(selected_safe)
 
 if save_clicked:
     try:
