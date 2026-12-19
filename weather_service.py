@@ -1,8 +1,115 @@
-
+import os
 import requests
+from dotenv import load_dotenv
+
+load_dotenv()
 
 
+# OpenWeather API Key
+def get_api_key():
+    api_key = os.getenv("OPENWEATHER_API_KEY")
+
+    if not api_key:
+        raise ValueError("OpenWeather API key is missing. Check your .env file.")
+
+    return api_key
+
+
+# 1. Indian City Auto-Suggestions
+
+
+# 1. Indian City Search Dropdown
+
+def search_indian_cities(query="", api_key=None):
+
+    query = query.strip().lower() if query else ""
+
+    indian_cities = [
+        ("Hyderabad", "Telangana"),
+        ("Warangal", "Telangana"),
+        ("Karimnagar", "Telangana"),
+        ("Nizamabad", "Telangana"),
+        ("Khammam", "Telangana"),
+        ("Vijayawada", "Andhra Pradesh"),
+        ("Visakhapatnam", "Andhra Pradesh"),
+        ("Guntur", "Andhra Pradesh"),
+        ("Tirupati", "Andhra Pradesh"),
+        ("Nellore", "Andhra Pradesh"),
+        ("Bengaluru", "Karnataka"),
+        ("Mysuru", "Karnataka"),
+        ("Mangaluru", "Karnataka"),
+        ("Chennai", "Tamil Nadu"),
+        ("Coimbatore", "Tamil Nadu"),
+        ("Madurai", "Tamil Nadu"),
+        ("Mumbai", "Maharashtra"),
+        ("Pune", "Maharashtra"),
+        ("Nagpur", "Maharashtra"),
+        ("Nashik", "Maharashtra"),
+        ("Delhi", "Delhi"),
+        ("New Delhi", "Delhi"),
+        ("Kolkata", "West Bengal"),
+        ("Siliguri", "West Bengal"),
+        ("Ahmedabad", "Gujarat"),
+        ("Surat", "Gujarat"),
+        ("Vadodara", "Gujarat"),
+        ("Jaipur", "Rajasthan"),
+        ("Jodhpur", "Rajasthan"),
+        ("Udaipur", "Rajasthan"),
+        ("Lucknow", "Uttar Pradesh"),
+        ("Kanpur", "Uttar Pradesh"),
+        ("Varanasi", "Uttar Pradesh"),
+        ("Agra", "Uttar Pradesh"),
+        ("Noida", "Uttar Pradesh"),
+        ("Gurugram", "Haryana"),
+        ("Faridabad", "Haryana"),
+        ("Chandigarh", "Chandigarh"),
+        ("Bhopal", "Madhya Pradesh"),
+        ("Indore", "Madhya Pradesh"),
+        ("Patna", "Bihar"),
+        ("Ranchi", "Jharkhand"),
+        ("Bhubaneswar", "Odisha"),
+        ("Cuttack", "Odisha"),
+        ("Raipur", "Chhattisgarh"),
+        ("Dehradun", "Uttarakhand"),
+        ("Shimla", "Himachal Pradesh"),
+        ("Srinagar", "Jammu and Kashmir"),
+        ("Kochi", "Kerala"),
+        ("Thiruvananthapuram", "Kerala"),
+        ("Kozhikode", "Kerala"),
+        ("Panaji", "Goa"),
+        ("Guwahati", "Assam"),
+        ("Shillong", "Meghalaya"),
+        ("Imphal", "Manipur"),
+        ("Agartala", "Tripura")
+    ]
+
+    matching_cities = []
+
+    for name, state in indian_cities:
+
+        city_name = name.lower()
+        state_name = state.lower()
+
+        if (
+            not query
+            or query in city_name
+            or query in state_name
+        ):
+
+            matching_cities.append({
+                "name": name,
+                "state": state,
+                "country": "India",
+                "lat": None,
+                "lon": None,
+                "label": f"{name}, {state}, India"
+            })
+
+    return matching_cities
+
+# 2. AQI Details
 def get_aqi_details(lat, lon, api_key):
+
     url = "https://api.openweathermap.org/data/2.5/air_pollution"
 
     params = {
@@ -40,7 +147,9 @@ def get_aqi_details(lat, lon, api_key):
     }
 
 
-def get_cold_wave_forecast(city: str, api_key: str) -> dict:
+# 3. Cold Wave Forecast
+def get_cold_wave_forecast(city, api_key):
+
     """
     Checks the next 24 hours of weather forecast.
     Uses project-specific cold-wave thresholds.
@@ -94,19 +203,16 @@ def get_cold_wave_forecast(city: str, api_key: str) -> dict:
     }
 
 
+# 4. Current Weather + AQI + Forecast
 def get_weather(city, api_key=None):
 
     if api_key is None:
-        import os
-        from dotenv import load_dotenv
-
-        load_dotenv()
-        api_key = os.getenv("OPENWEATHER_API_KEY")
+        api_key = get_api_key()
 
     if not api_key:
         raise ValueError("OpenWeather API key is missing")
 
-    # Current weather
+    # Current Weather
     url = "https://api.openweathermap.org/data/2.5/weather"
 
     params = {
@@ -132,6 +238,7 @@ def get_weather(city, api_key=None):
     # AQI
     try:
         aqi_details = get_aqi_details(lat, lon, api_key)
+
     except Exception:
         aqi_details = {
             "aqi": 95,
@@ -139,7 +246,7 @@ def get_weather(city, api_key=None):
             "pm2_5": None
         }
 
-    # Current cold-wave risk
+    # Current Cold-Wave Risk
     is_cold_wave = (
         temp_c <= 12.0 or feels_like_c <= 10.0
     )

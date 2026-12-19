@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 import streamlit as st
 
 from db_service import get_all_wellness_logs, save_wellness_log
-from weather_service import get_weather
+from weather_service import get_weather, search_indian_cities
 from ai_voice_service import generate_bedrock_advisory, generate_voice_alert
 
 load_dotenv()
@@ -246,6 +246,11 @@ h1, h2, h3 {
 # SIDEBAR - ELDER PROFILE
 # =====================================
 
+
+# =====================================
+# SIDEBAR - ELDER PROFILE
+# =====================================
+
 with st.sidebar:
 
     st.title("🛡️ WINTERSHIELD")
@@ -256,20 +261,39 @@ with st.sidebar:
 
     elder_name = st.text_input(
         "Elder Name",
-        value="Ramanamma"
+        placeholder="Enter elder name"
     )
 
     age = st.number_input(
         "Age",
         min_value=50,
         max_value=110,
-        value=68
+        value=None,
+        placeholder="Enter age"
     )
 
-    city = st.text_input(
-        "City",
-        value="Hyderabad"
+    city_results = search_indian_cities("")
+
+    city_labels = [
+        item["label"] for item in city_results
+    ]
+
+    selected_city_label = st.selectbox(
+        "Search Indian City",
+        options=city_labels,
+        index=None,
+        placeholder="Type or search your city",
+        key="selected_indian_city"
     )
+
+    city = ""
+
+    if selected_city_label:
+        selected_city = next(
+            item for item in city_results
+            if item["label"] == selected_city_label
+        )
+        city = f'{selected_city["name"]},IN'
 
     health_conditions = st.multiselect(
         "Health Conditions",
@@ -279,8 +303,7 @@ with st.sidebar:
             "Hypertension",
             "Diabetes",
             "Heart Condition"
-        ],
-        default=["Asthma", "Joint Pain"],
+        ]
     )
 
     language = st.selectbox(
@@ -297,7 +320,7 @@ with st.sidebar:
 
     caregiver_email = st.text_input(
         "Caregiver Email",
-        value="caregiver@family.com"
+        placeholder="Enter caregiver email"
     )
 
     save_clicked = st.button(
@@ -312,7 +335,7 @@ with st.sidebar:
 
     simulate_cold = st.toggle(
         "Simulate Extreme Cold Wave (7°C)",
-        value=True
+        value=False
     )
 
     simulate_forecast = st.toggle(
@@ -321,6 +344,38 @@ with st.sidebar:
     )
 
     st.caption("AWS region configured: ap-south-1")
+
+
+
+# =====================================
+# PROFILE VALIDATION
+# =====================================
+
+if (
+    not elder_name.strip()
+    or age is None
+    or not city.strip()
+    or not caregiver_email.strip()
+):
+
+    st.title("🛡️ WinterShield")
+
+    st.info(
+        "Please enter Elder Name, Age, City and Caregiver Email "
+        "in the sidebar to start WinterShield monitoring."
+    )
+
+    st.caption(
+        "AI Cold-Wave & Elderly Wellness Guardian"
+    )
+
+    st.stop()
+
+
+if "@" not in caregiver_email or "." not in caregiver_email.split("@")[-1]:
+
+    st.warning("Please enter a valid caregiver email address.")
+    st.stop()
 
 
 # =====================================
@@ -396,10 +451,6 @@ else:
 # FORECAST SIMULATION
 # =====================================
 
-# IMPORTANT:
-# Forecast simulation is independent of current simulation.
-# Both toggles can now be ON at the same time.
-
 if simulate_forecast:
 
     weather["forecast_available"] = True
@@ -412,9 +463,6 @@ if simulate_forecast:
 # =====================================
 # CURRENT RISK DETECTION
 # =====================================
-
-# Forecast risk is NOT included in current critical risk.
-# Only current cold-wave condition or current AQI triggers critical alert.
 
 is_critical = weather["is_cold_wave"] or aqi >= 200
 
@@ -470,7 +518,7 @@ SAFE_ADVISORIES = {
     "Bengali (বাংলা)": (
         f"{weather['city']}-এ আবহাওয়া স্বাভাবিক রয়েছে "
         f"({weather['temp_c']}°C, {weather['description']})। "
-        "স্বাভাবিক বিশ্রাম ও পর্যাপ্ত জল পান করার পরামর্শ দেওয়া হচ্ছে।"
+        "স্বাভাবিক বিশ্রাম ও পর্যাপ্ত জল পান করার পরামর্শ দেওয়া হচ্ছে."
     ),
 
     "English": (
@@ -598,8 +646,6 @@ elif weather.get("upcoming_cold_wave", False):
     st.info(
         "Please keep warm clothes ready and take precautions."
     )
-
-    # Forecast voice has its own independent session key.
 
     forecast_key = (
         f"{elder_name}|{city}|"
@@ -815,7 +861,8 @@ if is_critical:
             )
         ),
 
-        "language": language,
+        "caregiver_email": caregiver_email,
+        "language": lang_clean,
     }
 
     alert_key = (
